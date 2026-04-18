@@ -1,0 +1,1275 @@
+{
+  "name": "Notion Blog Draft Automation - Phase1",
+  "nodes": [
+    {
+      "id": "1",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [
+        100,
+        100
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 17,
+              "triggerAtMinute": 0
+            }
+          ]
+        },
+        "timezone": "Asia/Tokyo"
+      }
+    },
+    {
+      "id": "2",
+      "name": "Set Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        300,
+        100
+      ],
+      "parameters": {
+        "keepOnlySet": true,
+        "values": {
+          "string": [
+            {
+              "name": "config.timezone",
+              "value": "Asia/Tokyo"
+            },
+            {
+              "name": "config.fallback_theme",
+              "value": "現場での段取り改善"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "3",
+      "name": "Notion Query Queued",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2,
+      "position": [
+        500,
+        100
+      ],
+      "parameters": {
+        "resource": "databasePage",
+        "operation": "getAll",
+        "databaseId": "={{$env.NOTION_SOURCE_DB_ID}}",
+        "returnAll": true,
+        "filterType": "manual",
+        "filters": {
+          "conditions": [
+            {
+              "key": "Status",
+              "condition": "equals",
+              "value": "queued"
+            }
+          ]
+        },
+        "sorts": [
+          {
+            "timestamp": "Date",
+            "direction": "descending"
+          }
+        ]
+      },
+      "credentials": {
+        "notionApi": {
+          "id": "notion_credential_id",
+          "name": "Notion integration"
+        }
+      }
+    },
+    {
+      "id": "4",
+      "name": "Filter Today Only",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        700,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// n8n Code node: Filter Today Only\n// Input: items from Notion Query Queued\n// Output: items with Date property matching today in configured timezone\n\nconst timezone = $json.config?.timezone || 'Asia/Tokyo';\n\nconst now = new Date();\nconst today = new Intl.DateTimeFormat('en-CA', {\n  timeZone: timezone,\n  year: 'numeric',\n  month: '2-digit',\n  day: '2-digit',\n}).format(now); // YYYY-MM-DD\n\nreturn items.filter((item) => {\n  const dateValue = item.json?.properties?.Date?.date?.start || item.json?.Date || null;\n  if (!dateValue) return false;\n\n  const normalized = dateValue.slice(0, 10);\n  return normalized === today;\n});\n"
+      }
+    },
+    {
+      "id": "5",
+      "name": "IF Has Today Item",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        900,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{$items('Filter Today Only').length}}",
+              "operation": "larger",
+              "value2": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "6",
+      "name": "Pick First Item or Fallback Theme",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// n8n Code node: Pick First Item or create fallback seed input\n\nif (items.length > 0) {\n  const first = items[0].json;\n  const title = first?.properties?.Name?.title?.[0]?.plain_text || first?.Name || '今日の現場メモ';\n\n  return [{\n    json: {\n      mode: 'source',\n      notion_page_id: first.id || '',\n      source_title: title,\n      priority: first?.properties?.Priority?.select?.name || 'normal',\n      mood: first?.properties?.Mood?.select?.name || 'calm',\n      tangent: first?.properties?.Tangent?.select?.name || 'none',\n      notes: first?.properties?.Notes?.rich_text?.map(t => t.plain_text).join('\\n') || '',\n    }\n  }];\n}\n\nreturn [{\n  json: {\n    mode: 'fallback',\n    notion_page_id: '',\n    source_title: '現場での段取り改善で時間ロスを減らした話',\n    priority: 'normal',\n    mood: 'reflective',\n    tangent: 'none',\n    notes: '当日のqueuedネタなし。Fallback Themeを使用。',\n  }\n}];\n"
+      }
+    },
+    {
+      "id": "7",
+      "name": "Update Source To Processing",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2,
+      "position": [
+        1300,
+        100
+      ],
+      "parameters": {
+        "resource": "page",
+        "operation": "update",
+        "pageId": "={{$json.notion_page_id}}",
+        "simple": false,
+        "propertiesUi": {
+          "propertyValues": [
+            {
+              "key": "Status|select",
+              "selectValue": "processing"
+            },
+            {
+              "key": "Error Message|rich_text",
+              "textContent": ""
+            },
+            {
+              "key": "Processed At|date",
+              "date": "={{$now}}"
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "notionApi": {
+          "id": "notion_credential_id",
+          "name": "Notion integration"
+        }
+      }
+    },
+    {
+      "id": "37",
+      "name": "IF Source Exists Before Processing",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1220,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{$json.notion_page_id}}",
+              "operation": "isNotEmpty"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "8",
+      "name": "Seed Expander / Fallback Theme",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1,
+      "position": [
+        1500,
+        100
+      ],
+      "parameters": {
+        "model": "gpt-4.1-mini",
+        "messages": {
+          "message": [
+            {
+              "text": "theme/angle/toneをJSONで返す"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "9",
+      "name": "JSON Parse Guard 1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1700,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// n8n Code node: JSON Parse Guard\n// Expected input: { raw_text: string } OR string payload in common fields\n\nreturn items.map((item) => {\n  const raw = item.json.raw_text || item.json.output || item.json.text || item.json.content;\n\n  if (typeof raw === 'object' && raw !== null) {\n    return { json: { ...item.json, parsed: raw } };\n  }\n\n  if (typeof raw !== 'string') {\n    throw new Error('JSON Parse Guard: raw text not found.');\n  }\n\n  const trimmed = raw.trim();\n  const maybeJson = trimmed.startsWith('```')\n    ? trimmed.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim()\n    : trimmed;\n\n  try {\n    const parsed = JSON.parse(maybeJson);\n    return { json: { ...item.json, parsed } };\n  } catch (error) {\n    throw new Error(`JSON Parse Guard: parse failed. ${error.message}`);\n  }\n});\n"
+      }
+    },
+    {
+      "id": "10",
+      "name": "Required Keys Validator 1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1900,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// n8n Code node: Required Keys Validator (Seed/Fallback)\nconst required = ['theme', 'angle', 'tone'];\n\nreturn items.map((item) => {\n  const obj = item.json.parsed || {};\n  const missing = required.filter((k) => !obj[k]);\n  if (missing.length) {\n    throw new Error(`Seed/Fallback validator: missing keys -> ${missing.join(', ')}`);\n  }\n  return { json: { ...item.json, ...obj } };\n});\n"
+      }
+    },
+    {
+      "id": "11",
+      "name": "Article Generator",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1,
+      "position": [
+        2100,
+        100
+      ],
+      "parameters": {
+        "model": "gpt-4.1-mini",
+        "messages": {
+          "message": [
+            {
+              "text": "title/body/tagsをJSONで返す"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "12",
+      "name": "JSON Parse Guard 2",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2300,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// n8n Code node: JSON Parse Guard\n// Expected input: { raw_text: string } OR string payload in common fields\n\nreturn items.map((item) => {\n  const raw = item.json.raw_text || item.json.output || item.json.text || item.json.content;\n\n  if (typeof raw === 'object' && raw !== null) {\n    return { json: { ...item.json, parsed: raw } };\n  }\n\n  if (typeof raw !== 'string') {\n    throw new Error('JSON Parse Guard: raw text not found.');\n  }\n\n  const trimmed = raw.trim();\n  const maybeJson = trimmed.startsWith('```')\n    ? trimmed.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim()\n    : trimmed;\n\n  try {\n    const parsed = JSON.parse(maybeJson);\n    return { json: { ...item.json, parsed } };\n  } catch (error) {\n    throw new Error(`JSON Parse Guard: parse failed. ${error.message}`);\n  }\n});\n"
+      }
+    },
+    {
+      "id": "13",
+      "name": "Required Keys Validator 2",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2500,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// n8n Code node: Required Keys Validator (Article-like)\nconst required = ['title', 'body', 'tags'];\n\nreturn items.map((item) => {\n  const obj = item.json.parsed || {};\n  const missing = required.filter((k) => obj[k] === undefined || obj[k] === null || obj[k] === '');\n  if (missing.length) {\n    throw new Error(`Article validator: missing keys -> ${missing.join(', ')}`);\n  }\n  if (typeof obj.body !== 'string') {\n    throw new Error('Article validator: body must be string');\n  }\n  return { json: { ...item.json, ...obj } };\n});\n"
+      }
+    },
+    {
+      "id": "14",
+      "name": "Regex Sanitizer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2700,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// n8n Code node: Regex Sanitizer\n// Remove typical PII patterns\n\nconst rules = [\n  { re: /\\b\\d{2,4}-\\d{2,4}-\\d{3,4}\\b/g, to: '[電話番号削除]' },\n  { re: /[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}/gi, to: '[メール削除]' },\n  { re: /\\b\\d{3}-\\d{4}\\b/g, to: '[郵便番号削除]' },\n  { re: /\\b[A-Z]{2,5}-\\d{3,8}\\b/g, to: '[案件番号削除]' },\n  { re: /(部屋番号|号室)\\s*[:：]?\\s*\\d+[A-Za-z]?/g, to: '$1: [削除]' },\n];\n\nreturn items.map((item) => {\n  let body = item.json.body || '';\n  let title = item.json.title || '';\n\n  for (const r of rules) {\n    body = body.replace(r.re, r.to);\n    title = title.replace(r.re, r.to);\n  }\n\n  return { json: { ...item.json, title, body } };\n});\n"
+      }
+    },
+    {
+      "id": "15",
+      "name": "Dictionary Sanitizer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2900,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// n8n Code node: Dictionary Sanitizer\n\nconst blockedWords = [\n  '株式会社',\n  'マンション',\n  'アパート名',\n  'オーナー名',\n  '管理会社名',\n  '実在物件名',\n];\n\nreturn items.map((item) => {\n  let body = item.json.body || '';\n  let title = item.json.title || '';\n\n  for (const w of blockedWords) {\n    const re = new RegExp(w, 'g');\n    body = body.replace(re, '[固有情報削除]');\n    title = title.replace(re, '[固有情報削除]');\n  }\n\n  return { json: { ...item.json, title, body } };\n});\n"
+      }
+    },
+    {
+      "id": "16",
+      "name": "Risk Checker",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3100,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// n8n Code node: Risk Checker\n// Output risk_level: Safe | Review | Block | Critical\n\nconst highRiskPatterns = [\n  /\\b\\d{2,4}-\\d{2,4}-\\d{3,4}\\b/, // phone\n  /[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}/i, // email\n  /(東京都|北海道|大阪府|.{1,6}[都道府県]).{0,20}(市|区|町|村)/,\n  /(号室|部屋番号)\\s*[:：]?\\s*\\d+/,\n];\n\nconst mediumRiskPatterns = [\n  /オーナー/, /入居者/, /クレーム/, /滞納/\n];\n\nreturn items.map((item) => {\n  const text = `${item.json.title || ''}\\n${item.json.body || ''}`;\n\n  const highHit = highRiskPatterns.some((re) => re.test(text));\n  const mediumCount = mediumRiskPatterns.filter((re) => re.test(text)).length;\n\n  let risk_level = 'Safe';\n  let risk_reason = '';\n\n  if (highHit) {\n    risk_level = 'Block';\n    risk_reason = 'PII or location-like sensitive pattern detected';\n  } else if (mediumCount >= 2) {\n    risk_level = 'Review';\n    risk_reason = 'Context may include sensitive business details';\n  }\n\n  if ((item.json.body || '').length < 120) {\n    risk_level = risk_level === 'Safe' ? 'Review' : risk_level;\n    risk_reason = risk_reason || 'Body too short; quality uncertain';\n  }\n\n  return { json: { ...item.json, risk_level, risk_reason } };\n});\n"
+      }
+    },
+    {
+      "id": "17",
+      "name": "IF Safe",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3300,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{$json.risk_level}}",
+              "operation": "equals",
+              "value2": "Safe"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "18",
+      "name": "Easy Rewrite",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1,
+      "position": [
+        3500,
+        100
+      ],
+      "parameters": {
+        "model": "gpt-4.1-mini",
+        "messages": {
+          "message": [
+            {
+              "text": "中学生向けに短文へ。JSON"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "19",
+      "name": "JSON Parse Guard 3",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3700,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// n8n Code node: JSON Parse Guard\n// Expected input: { raw_text: string } OR string payload in common fields\n\nreturn items.map((item) => {\n  const raw = item.json.raw_text || item.json.output || item.json.text || item.json.content;\n\n  if (typeof raw === 'object' && raw !== null) {\n    return { json: { ...item.json, parsed: raw } };\n  }\n\n  if (typeof raw !== 'string') {\n    throw new Error('JSON Parse Guard: raw text not found.');\n  }\n\n  const trimmed = raw.trim();\n  const maybeJson = trimmed.startsWith('```')\n    ? trimmed.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim()\n    : trimmed;\n\n  try {\n    const parsed = JSON.parse(maybeJson);\n    return { json: { ...item.json, parsed } };\n  } catch (error) {\n    throw new Error(`JSON Parse Guard: parse failed. ${error.message}`);\n  }\n});\n"
+      }
+    },
+    {
+      "id": "20",
+      "name": "Required Keys Validator 3",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3900,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// n8n Code node: Required Keys Validator (Article-like)\nconst required = ['title', 'body', 'tags'];\n\nreturn items.map((item) => {\n  const obj = item.json.parsed || {};\n  const missing = required.filter((k) => obj[k] === undefined || obj[k] === null || obj[k] === '');\n  if (missing.length) {\n    throw new Error(`Article validator: missing keys -> ${missing.join(', ')}`);\n  }\n  if (typeof obj.body !== 'string') {\n    throw new Error('Article validator: body must be string');\n  }\n  return { json: { ...item.json, ...obj } };\n});\n"
+      }
+    },
+    {
+      "id": "21",
+      "name": "Title Polisher",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1,
+      "position": [
+        4100,
+        100
+      ],
+      "parameters": {
+        "model": "gpt-4.1-mini",
+        "messages": {
+          "message": [
+            {
+              "text": "タイトル磨き。JSON"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "22",
+      "name": "JSON Parse Guard 4",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4300,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// n8n Code node: JSON Parse Guard\n// Expected input: { raw_text: string } OR string payload in common fields\n\nreturn items.map((item) => {\n  const raw = item.json.raw_text || item.json.output || item.json.text || item.json.content;\n\n  if (typeof raw === 'object' && raw !== null) {\n    return { json: { ...item.json, parsed: raw } };\n  }\n\n  if (typeof raw !== 'string') {\n    throw new Error('JSON Parse Guard: raw text not found.');\n  }\n\n  const trimmed = raw.trim();\n  const maybeJson = trimmed.startsWith('```')\n    ? trimmed.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim()\n    : trimmed;\n\n  try {\n    const parsed = JSON.parse(maybeJson);\n    return { json: { ...item.json, parsed } };\n  } catch (error) {\n    throw new Error(`JSON Parse Guard: parse failed. ${error.message}`);\n  }\n});\n"
+      }
+    },
+    {
+      "id": "23",
+      "name": "Required Keys Validator 4",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4500,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// n8n Code node: Required Keys Validator (Article-like)\nconst required = ['title', 'body', 'tags'];\n\nreturn items.map((item) => {\n  const obj = item.json.parsed || {};\n  const missing = required.filter((k) => obj[k] === undefined || obj[k] === null || obj[k] === '');\n  if (missing.length) {\n    throw new Error(`Article validator: missing keys -> ${missing.join(', ')}`);\n  }\n  if (typeof obj.body !== 'string') {\n    throw new Error('Article validator: body must be string');\n  }\n  return { json: { ...item.json, ...obj } };\n});\n"
+      }
+    },
+    {
+      "id": "24",
+      "name": "Image Prompt Builder",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1,
+      "position": [
+        4700,
+        100
+      ],
+      "parameters": {
+        "model": "gpt-4.1-mini",
+        "messages": {
+          "message": [
+            {
+              "text": "image_promptをJSON"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "25",
+      "name": "JSON Parse Guard 5",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4900,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// n8n Code node: JSON Parse Guard\n// Expected input: { raw_text: string } OR string payload in common fields\n\nreturn items.map((item) => {\n  const raw = item.json.raw_text || item.json.output || item.json.text || item.json.content;\n\n  if (typeof raw === 'object' && raw !== null) {\n    return { json: { ...item.json, parsed: raw } };\n  }\n\n  if (typeof raw !== 'string') {\n    throw new Error('JSON Parse Guard: raw text not found.');\n  }\n\n  const trimmed = raw.trim();\n  const maybeJson = trimmed.startsWith('```')\n    ? trimmed.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim()\n    : trimmed;\n\n  try {\n    const parsed = JSON.parse(maybeJson);\n    return { json: { ...item.json, parsed } };\n  } catch (error) {\n    throw new Error(`JSON Parse Guard: parse failed. ${error.message}`);\n  }\n});\n"
+      }
+    },
+    {
+      "id": "26",
+      "name": "Required Keys Validator 5",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5100,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// n8n Code node: Required Keys Validator (Image-like)\nconst required = ['image_prompt'];\n\nreturn items.map((item) => {\n  const obj = item.json.parsed || {};\n  const missing = required.filter((k) => !obj[k]);\n  if (missing.length) {\n    throw new Error(`Image validator: missing keys -> ${missing.join(', ')}`);\n  }\n  return { json: { ...item.json, ...obj } };\n});\n"
+      }
+    },
+    {
+      "id": "27",
+      "name": "Formatter",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5300,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// n8n Code node: Formatter\n// Normalize keys for Notion save path\n\nreturn items.map((item) => {\n  const title = (item.json.title || '今日の現場メモ').trim();\n  const body = (item.json.body || '').trim();\n  const tags = Array.isArray(item.json.tags) ? item.json.tags.join(', ') : (item.json.tags || '不動産管理, 現場判断');\n  const imagePrompt = item.json.image_prompt || item.json.imagePrompt || 'Realistic maintenance scene, anonymous workers, no logos';\n\n  return {\n    json: {\n      ...item.json,\n      final_title: title,\n      final_body: body,\n      final_tags: tags,\n      final_image_prompt: imagePrompt,\n      generated_at: new Date().toISOString(),\n    },\n  };\n});\n"
+      }
+    },
+    {
+      "id": "28",
+      "name": "Create Draft Page",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2,
+      "position": [
+        5500,
+        100
+      ],
+      "parameters": {
+        "resource": "databasePage",
+        "operation": "create",
+        "databaseId": "={{$env.NOTION_DRAFT_DB_ID}}",
+        "simple": false,
+        "propertiesUi": {
+          "propertyValues": [
+            {
+              "key": "Name|title",
+              "title": "={{$json.final_title}}"
+            },
+            {
+              "key": "Status|select",
+              "selectValue": "draft_generated"
+            },
+            {
+              "key": "Source Page ID|rich_text",
+              "textContent": "={{$json.notion_page_id || \"\"}}"
+            },
+            {
+              "key": "Tags|rich_text",
+              "textContent": "={{$json.final_tags}}"
+            },
+            {
+              "key": "Image Prompt|rich_text",
+              "textContent": "={{$json.final_image_prompt}}"
+            },
+            {
+              "key": "Generated At|date",
+              "date": "={{$json.generated_at}}"
+            },
+            {
+              "key": "Risk Level|rich_text",
+              "textContent": "={{$json.risk_level}}"
+            },
+            {
+              "key": "Source Theme|rich_text",
+              "textContent": "={{$json.theme || \"fallback\"}}"
+            },
+            {
+              "key": "Source Angle|rich_text",
+              "textContent": "={{$json.angle || \"\"}}"
+            },
+            {
+              "key": "Image Status|select",
+              "selectValue": "pending"
+            },
+            {
+              "key": "Note Post Status|select",
+              "selectValue": "not_ready"
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "notionApi": {
+          "id": "notion_credential_id",
+          "name": "Notion integration"
+        }
+      }
+    },
+    {
+      "id": "29",
+      "name": "Normalize Draft Page Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5700,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// n8n Code node: Normalize Draft Page Response\n\nreturn items.map((item) => {\n  const page = item.json;\n  const draft_page_id = page.id || page.page_id || page.data?.id || '';\n  const draft_url = page.url || page.data?.url || '';\n\n  if (!draft_page_id) {\n    throw new Error('Normalize Draft Page Response: draft_page_id not found');\n  }\n\n  return {\n    json: {\n      ...item.json,\n      draft_page_id,\n      draft_url,\n    },\n  };\n});\n"
+      }
+    },
+    {
+      "id": "30",
+      "name": "Merge Source And Draft",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5900,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// n8n Code node: Merge Source And Draft\n// Expect input from merge node with source payload + draft payload\n\nreturn items.map((item) => {\n  const j = item.json;\n  return {\n    json: {\n      notion_page_id: j.notion_page_id || j.source?.notion_page_id || '',\n      draft_page_id: j.draft_page_id || j.draft?.draft_page_id || '',\n      draft_url: j.draft_url || j.draft?.draft_url || '',\n      final_title: j.final_title,\n      final_body: j.final_body,\n      final_tags: j.final_tags,\n      final_image_prompt: j.final_image_prompt,\n      risk_level: j.risk_level || 'Safe',\n      mode: j.mode || 'source',\n      generated_at: j.generated_at || new Date().toISOString(),\n    },\n  };\n});\n"
+      }
+    },
+    {
+      "id": "31",
+      "name": "Build Notion Blocks",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6100,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// n8n Code node: Build Notion Blocks\n// Convert final_body string to Notion block array\n\nfunction splitLongText(text, max = 1600) {\n  if (text.length <= max) return [text];\n  const chunks = [];\n  let remain = text;\n  while (remain.length > max) {\n    let cut = remain.lastIndexOf('。', max);\n    if (cut < max * 0.6) cut = max;\n    chunks.push(remain.slice(0, cut + 1));\n    remain = remain.slice(cut + 1);\n  }\n  if (remain.trim()) chunks.push(remain);\n  return chunks;\n}\n\nreturn items.map((item) => {\n  const body = item.json.final_body || '';\n  const lines = body.split('\\n').map((l) => l.trim()).filter(Boolean);\n  const blocks = [];\n\n  for (const line of lines) {\n    if (/^【(起|承|転|結)】/.test(line)) {\n      blocks.push({\n        object: 'block',\n        type: 'heading_2',\n        heading_2: { rich_text: [{ type: 'text', text: { content: line } }] },\n      });\n      continue;\n    }\n\n    const parts = splitLongText(line);\n    for (const p of parts) {\n      blocks.push({\n        object: 'block',\n        type: 'paragraph',\n        paragraph: { rich_text: [{ type: 'text', text: { content: p } }] },\n      });\n    }\n  }\n\n  return { json: { ...item.json, notion_blocks: blocks } };\n});\n"
+      }
+    },
+    {
+      "id": "32",
+      "name": "Append Draft Body Blocks",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6300,
+        100
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://api.notion.com/v1/blocks/{{$json.draft_page_id}}/children",
+        "sendBody": true,
+        "jsonBody": "={\"children\": $json.notion_blocks}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "notionApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "33",
+      "name": "IF Source Exists",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        6500,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{$json.notion_page_id}}",
+              "operation": "isNotEmpty"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "34",
+      "name": "Update Source To Done",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2,
+      "position": [
+        6700,
+        40
+      ],
+      "parameters": {
+        "resource": "page",
+        "operation": "update",
+        "pageId": "={{$json.notion_page_id}}",
+        "simple": false,
+        "propertiesUi": {
+          "propertyValues": [
+            {
+              "key": "Status|select",
+              "selectValue": "done"
+            },
+            {
+              "key": "Draft Page ID|rich_text",
+              "textContent": "={{$json.draft_page_id}}"
+            },
+            {
+              "key": "Draft URL|url",
+              "urlValue": "={{$json.draft_url}}"
+            },
+            {
+              "key": "Processed At|date",
+              "date": "={{$now}}"
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "notionApi": {
+          "id": "notion_credential_id",
+          "name": "Notion integration"
+        }
+      }
+    },
+    {
+      "id": "35",
+      "name": "Update Source To Error",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2,
+      "position": [
+        6700,
+        180
+      ],
+      "parameters": {
+        "resource": "page",
+        "operation": "update",
+        "pageId": "={{$json.notion_page_id}}",
+        "simple": false,
+        "propertiesUi": {
+          "propertyValues": [
+            {
+              "key": "Status|select",
+              "selectValue": "error"
+            },
+            {
+              "key": "Error Message|rich_text",
+              "textContent": "={{$json.risk_reason || $json.error?.message || \"workflow blocked\"}}"
+            },
+            {
+              "key": "Processed At|date",
+              "date": "={{$now}}"
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "notionApi": {
+          "id": "notion_credential_id",
+          "name": "Notion integration"
+        }
+      }
+    },
+    {
+      "id": "36",
+      "name": "Log Writer",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2,
+      "position": [
+        6900,
+        100
+      ],
+      "parameters": {
+        "resource": "databasePage",
+        "operation": "create",
+        "databaseId": "={{$env.NOTION_LOG_DB_ID}}",
+        "simple": false,
+        "propertiesUi": {
+          "propertyValues": [
+            {
+              "key": "Name|title",
+              "title": "={{`phase1-${$now}`}}"
+            },
+            {
+              "key": "Result|select",
+              "selectValue": "={{$json.risk_level === \"Safe\" ? \"success\" : \"blocked\"}}"
+            },
+            {
+              "key": "Source Page ID|rich_text",
+              "textContent": "={{$json.notion_page_id || \"\"}}"
+            },
+            {
+              "key": "Draft Page ID|rich_text",
+              "textContent": "={{$json.draft_page_id || \"\"}}"
+            },
+            {
+              "key": "Risk Level|rich_text",
+              "textContent": "={{$json.risk_level || \"unknown\"}}"
+            },
+            {
+              "key": "Error Step|rich_text",
+              "textContent": "={{$json.risk_level === \"Safe\" ? \"\" : \"Risk Checker\"}}"
+            },
+            {
+              "key": "Error Message|rich_text",
+              "textContent": "={{$json.risk_reason || \"\"}}"
+            },
+            {
+              "key": "Generated At|date",
+              "date": "={{$now}}"
+            },
+            {
+              "key": "Final Title|rich_text",
+              "textContent": "={{$json.final_title || \"\"}}"
+            },
+            {
+              "key": "Execution Mode|select",
+              "selectValue": "={{$json.mode === \"fallback\" ? \"fallback\" : \"normal\"}}"
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "notionApi": {
+          "id": "notion_credential_id",
+          "name": "Notion integration"
+        }
+      }
+    },
+    {
+      "id": "38",
+      "name": "IF Source Exists Error Path",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3500,
+        220
+      ],
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{$json.notion_page_id}}",
+              "operation": "isNotEmpty"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Set Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Config": {
+      "main": [
+        [
+          {
+            "node": "Notion Query Queued",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notion Query Queued": {
+      "main": [
+        [
+          {
+            "node": "Filter Today Only",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Today Only": {
+      "main": [
+        [
+          {
+            "node": "IF Has Today Item",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Has Today Item": {
+      "main": [
+        [
+          {
+            "node": "Pick First Item or Fallback Theme",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Pick First Item or Fallback Theme",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick First Item or Fallback Theme": {
+      "main": [
+        [
+          {
+            "node": "IF Source Exists Before Processing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Source To Processing": {
+      "main": [
+        [
+          {
+            "node": "Seed Expander / Fallback Theme",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Seed Expander / Fallback Theme": {
+      "main": [
+        [
+          {
+            "node": "JSON Parse Guard 1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "JSON Parse Guard 1": {
+      "main": [
+        [
+          {
+            "node": "Required Keys Validator 1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Required Keys Validator 1": {
+      "main": [
+        [
+          {
+            "node": "Article Generator",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Article Generator": {
+      "main": [
+        [
+          {
+            "node": "JSON Parse Guard 2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "JSON Parse Guard 2": {
+      "main": [
+        [
+          {
+            "node": "Required Keys Validator 2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Required Keys Validator 2": {
+      "main": [
+        [
+          {
+            "node": "Regex Sanitizer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Regex Sanitizer": {
+      "main": [
+        [
+          {
+            "node": "Dictionary Sanitizer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dictionary Sanitizer": {
+      "main": [
+        [
+          {
+            "node": "Risk Checker",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Risk Checker": {
+      "main": [
+        [
+          {
+            "node": "IF Safe",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Safe": {
+      "main": [
+        [
+          {
+            "node": "Easy Rewrite",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "IF Source Exists Error Path",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Easy Rewrite": {
+      "main": [
+        [
+          {
+            "node": "JSON Parse Guard 3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "JSON Parse Guard 3": {
+      "main": [
+        [
+          {
+            "node": "Required Keys Validator 3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Required Keys Validator 3": {
+      "main": [
+        [
+          {
+            "node": "Title Polisher",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Title Polisher": {
+      "main": [
+        [
+          {
+            "node": "JSON Parse Guard 4",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "JSON Parse Guard 4": {
+      "main": [
+        [
+          {
+            "node": "Required Keys Validator 4",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Required Keys Validator 4": {
+      "main": [
+        [
+          {
+            "node": "Image Prompt Builder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Image Prompt Builder": {
+      "main": [
+        [
+          {
+            "node": "JSON Parse Guard 5",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "JSON Parse Guard 5": {
+      "main": [
+        [
+          {
+            "node": "Required Keys Validator 5",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Required Keys Validator 5": {
+      "main": [
+        [
+          {
+            "node": "Formatter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Formatter": {
+      "main": [
+        [
+          {
+            "node": "Create Draft Page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Draft Page": {
+      "main": [
+        [
+          {
+            "node": "Normalize Draft Page Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Draft Page Response": {
+      "main": [
+        [
+          {
+            "node": "Merge Source And Draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Source And Draft": {
+      "main": [
+        [
+          {
+            "node": "Build Notion Blocks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Notion Blocks": {
+      "main": [
+        [
+          {
+            "node": "Append Draft Body Blocks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append Draft Body Blocks": {
+      "main": [
+        [
+          {
+            "node": "IF Source Exists",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Source Exists": {
+      "main": [
+        [
+          {
+            "node": "Update Source To Done",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Writer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Source To Done": {
+      "main": [
+        [
+          {
+            "node": "Log Writer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Source To Error": {
+      "main": [
+        [
+          {
+            "node": "Log Writer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Source Exists Before Processing": {
+      "main": [
+        [
+          {
+            "node": "Update Source To Processing",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Seed Expander / Fallback Theme",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Source Exists Error Path": {
+      "main": [
+        [
+          {
+            "node": "Update Source To Error",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Writer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "phase1-v1"
+}
